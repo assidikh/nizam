@@ -1,5 +1,5 @@
 // Change ce numéro à chaque mise à jour : c'est lui qui déclenche le rechargement automatique.
-const VERSION = 'nizam-2026-12-06-b';
+const VERSION = 'nizam-2026-12-06-c';
 const ASSETS = ['./', 'index.html', 'style.css', 'app.js', 'manifest.json', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {

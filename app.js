@@ -3,7 +3,7 @@
 
 /* ---------- Données ---------- */
 var KEY = 'nizam.v1';
-var APP_VERSION = '2026-12-06-b';
+var APP_VERSION = '2026-12-06-c';
 var PRAYERS = [
   ['fajr', 'Fajr', '04:45'],
   ['dhuhr', 'Dhohr', '12:05'],
@@ -85,7 +85,7 @@ var curSug = [], sugCtx = null, sugDom = 'all';
 function defaults() {
   var p = {};
   PRAYERS.forEach(function (x) { p[x[0]] = x[2]; });
-  return { tasks: [], projects: [], settings: { notif: false, prayers: p }, notified: {} };
+  return { tasks: [], projects: [], settings: { notif: false, name: 'Aboubakar', prayers: p }, notified: {} };
 }
 function load() {
   var d = defaults();
@@ -97,6 +97,7 @@ function load() {
       d.notified = s.notified || {};
       if (s.settings) {
         d.settings.notif = !!s.settings.notif;
+        if (s.settings.name != null) d.settings.name = s.settings.name;
         d.settings.prayers = Object.assign(d.settings.prayers, s.settings.prayers || {});
       }
     }
@@ -105,8 +106,8 @@ function load() {
 }
 var S = load();
 function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(S)); }
-  catch (e) { toast('Stockage plein : fais une sauvegarde dans Réglages'); }
+  try { localStorage.setItem(KEY, JSON.stringify(S)); return true; }
+  catch (e) { toast('Stockage plein : fais une sauvegarde dans Réglages'); return false; }
 }
 
 /* ---------- Outils ---------- */
@@ -185,27 +186,111 @@ function vProjToday(p, d) {
     body + '<button class="link" data-act="newtask" data-p="' + p.id + '">+ tâche pour ce projet</button></div>';
 }
 
+function greet() { var h = new Date().getHours(); return h < 12 ? 'Bonjour' : h < 18 ? 'Bon après-midi' : 'Bonsoir'; }
+function doneCount(d) { return S.tasks.filter(function (t) { return occurs(t, d) && t.done[d]; }).length; }
+function streak() {
+  var d = today(), n = 0;
+  if (!doneCount(d)) d = addDays(d, -1);
+  while (n < 400 && doneCount(d) > 0) { n++; d = addDays(d, -1); }
+  return n;
+}
+function weekData() {
+  var out = [], t = today();
+  for (var i = 6; i >= 0; i--) { var d = addDays(t, -i); out.push({ d: d, n: doneCount(d) }); }
+  return out;
+}
+function until(time, hm) {
+  var m = minutes(time) - minutes(hm);
+  return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + pad(m % 60) : '');
+}
+function coverOf(p) { return (p.photos && p.photos[p.cover || 0]) || ''; }
+function hue(s) { var n = 0; for (var i = 0; i < s.length; i++) n = (n * 31 + s.charCodeAt(i)) % 360; return n; }
+function phStyle(name) {
+  var h = hue(name);
+  return 'background:linear-gradient(135deg,hsl(' + h + ',60%,45%),hsl(' + ((h + 40) % 360) + ',65%,33%))';
+}
+var prayersOpen = false;
+
+function vPrayers(d) {
+  var ps = S.tasks.filter(function (t) { return t.prayerKey && occurs(t, d); }).sort(byTime);
+  if (!ps.length) {
+    return '<div class="card"><b>🕌 Prières</b><p class="mut small">Ajoute tes 5 prières pour les suivre ici chaque jour.</p>' +
+      '<button class="btn" data-act="prayeron">Ajouter les 5 prières</button></div>';
+  }
+  var now = new Date(), hm = pad(now.getHours()) + ':' + pad(now.getMinutes());
+  var dn = ps.filter(function (t) { return t.done[d]; }).length;
+  var nx = ps.filter(function (t) { return !t.done[d] && t.time >= hm; })[0];
+  var sub = nx ? 'Prochaine : ' + esc(nx.title) + ' à ' + nx.time + ' (dans ' + until(nx.time, hm) + ')'
+    : dn === ps.length ? 'Les ' + ps.length + ' prières du jour sont faites.' : 'Il reste des prières non cochées.';
+  return '<div class="card prayer-card"><div class="phead" data-act="togglepray"><div><b>🕌 Prières · ' + dn + '/' + ps.length + '</b>' +
+    '<div class="mut small">' + sub + '</div></div><span class="chev">' + (prayersOpen ? '▴' : '▾') + '</span></div>' +
+    '<div class="dots">' + ps.map(function (t) { return '<i class="dot' + (t.done[d] ? ' on' : '') + '"></i>'; }).join('') + '</div>' +
+    (prayersOpen ? ps.map(function (t) { return row(t, d); }).join('') : '<div class="mut small tap" data-act="togglepray">Touche pour voir les prières</div>') + '</div>';
+}
+
+function projCard(p) {
+  var pr = prog(p), c = coverOf(p), d = today();
+  var nT = S.tasks.filter(function (t) { return t.projectId === p.id && occurs(t, d); }).length;
+  return '<div class="pc" data-act="openproj" data-id="' + p.id + '">' +
+    (c ? '<img src="' + esc(c) + '" alt="">' : '<div class="ph" style="' + phStyle(p.name) + '">' + esc(p.name.charAt(0).toUpperCase()) + '</div>') +
+    '<div class="pb"><b>' + esc(p.name) + '</b><div class="bar"><i style="width:' + pr.pct + '%"></i></div>' +
+    '<span class="mut small">' + pr.pct + '% · ' + nT + ' tâche' + (nT > 1 ? 's' : '') + ' aujourd’hui</span></div></div>';
+}
+
 function vToday() {
-  var d = today();
-  var free = S.tasks.filter(function (t) { return !t.projectId; });
-  var list = free.filter(function (t) { return occurs(t, d); }).sort(byTime);
+  var d = today(), now = new Date(), hm = pad(now.getHours()) + ':' + pad(now.getMinutes());
   var all = S.tasks.filter(function (t) { return occurs(t, d); });
   var done = all.filter(function (t) { return t.done[d]; }).length;
   var pct = all.length ? Math.round(100 * done / all.length) : 0;
+  var act = S.projects.filter(function (p) { return !p.done; });
+  var wk = weekData();
+  var wkTotal = wk.reduce(function (s, x) { return s + x.n; }, 0);
+  var mx = Math.max.apply(null, wk.map(function (x) { return x.n; }).concat([1]));
+
+  var h = '<section class="hero2"><div class="hl"><div class="hi">' + greet() + (S.settings.name ? ', ' + esc(S.settings.name) : '') + '</div>' +
+    '<div class="hd">' + fr(d) + '</div><div class="hs">' + done + ' sur ' + all.length + ' tâches faites aujourd’hui</div></div>' +
+    '<div class="ring ring-w" style="--p:' + pct + '"><span>' + pct + '%</span></div>' +
+    '<div class="hstats"><div><b>' + streak() + '</b><span>jours de suite</span></div>' +
+    '<div><b>' + act.length + '</b><span>projets en cours</span></div>' +
+    '<div><b>' + wkTotal + '</b><span>faites en 7 jours</span></div></div></section>';
+
+  h += vPrayers(d);
+
+  var pend = all.filter(function (t) { return !t.prayerKey && !t.done[d]; }).sort(byTime);
+  var nxt = pend.filter(function (t) { return t.time && t.time >= hm; })[0] || pend.filter(function (t) { return !t.time; })[0] || pend[0];
+  if (nxt) {
+    h += '<div class="card next"><div class="mut small">À faire maintenant</div><div class="phead"><div><b>' + esc(nxt.title) + '</b>' +
+      (nxt.time ? '<div class="mut small">' + nxt.time + '</div>' : '') + '</div>' +
+      '<button class="btn orange sm" data-act="toggle" data-id="' + nxt.id + '" data-d="' + d + '">Fait ✓</button></div></div>';
+  } else if (all.length && done === all.length) {
+    h += '<div class="card next ok"><b>Journée accomplie ✓</b><div class="mut small">Toutes tes tâches du jour sont faites.</div></div>';
+  }
+
+  h += '<div class="card"><div class="phead"><b>Cette semaine</b><span class="mut small">' + wkTotal + ' tâches faites</span></div><div class="wk">' +
+    wk.map(function (x) {
+      var l = parse(x.d).toLocaleDateString('fr-FR', { weekday: 'narrow' }).toUpperCase();
+      return '<div class="wc"><div class="wbar"><i style="height:' + Math.round(100 * x.n / mx) + '%"></i></div><span class="' + (x.d === d ? 'now' : '') + '">' + l + '</span><em>' + x.n + '</em></div>';
+    }).join('') + '</div></div>';
+
+  h += '<button class="btn orange" data-act="suggest">💡 Suggérer une tâche</button>';
+
+  var free = S.tasks.filter(function (t) { return !t.projectId && !t.prayerKey; });
+  var list = free.filter(function (t) { return occurs(t, d); }).sort(byTime);
   var over = free.filter(function (t) { return t.repeat === 'none' && t.date < d && !t.done[t.date]; })
     .sort(function (a, b) { return a.date.localeCompare(b.date); });
-  var h = '<section class="card hero"><div><div class="big">' + done + '/' + all.length +
-    '</div><div class="mut">tâches faites aujourd\u2019hui</div></div><div class="ring" style="--p:' + pct + '"><span>' + pct + '%</span></div></section>';
   if (over.length) h += '<h3>En retard</h3><div class="card">' + over.map(function (t) { return row(t, t.date, true); }).join('') + '</div>';
-  h += '<button class="btn orange" data-act="suggest">💡 Suggérer une tâche</button><h3>Ma journée</h3>';
+  h += '<h3>Ma journée</h3>';
   h += list.length
     ? '<div class="card">' + list.map(function (t) { return row(t, d); }).join('') + '</div>'
     : '<div class="card empty">Rien de prévu. Appuie sur + pour ajouter une tâche.</div>';
-  var act = S.projects.filter(function (p) { return !p.done; });
-  h += '<h3>Mes projets aujourd\u2019hui</h3>';
-  h += act.length
-    ? act.map(function (p) { return vProjToday(p, d); }).join('')
-    : '<div class="card empty">Aucun projet. Crée-en un dans l\u2019onglet Projets : Nizam te montrera quoi faire chaque jour.</div>';
+
+  h += '<h3>Mes projets</h3>';
+  if (!act.length) {
+    h += '<div class="card empty">Aucun projet. Crée-en un dans l’onglet Projets : Nizam te montrera quoi faire chaque jour.</div>';
+  } else {
+    h += '<div class="car">' + act.map(projCard).join('') + '</div>';
+    h += '<h3>Projets : à faire aujourd’hui</h3>' + act.map(function (p) { return vProjToday(p, d); }).join('');
+  }
   return h;
 }
 
@@ -224,14 +309,16 @@ function vProjects() {
   var act = S.projects.filter(function (p) { return !p.done; });
   var fin = S.projects.filter(function (p) { return p.done; });
   var card = function (p) {
-    var pr = prog(p);
-    return '<div class="card proj"><div class="phead" data-act="openproj" data-id="' + p.id + '"><b>' + esc(p.name) +
-      '</b><span class="mut">' + pr.pct + '%</span></div><div class="bar"><i style="width:' + pr.pct + '%"></i></div>' +
-      '<div class="mut small">' + (p.goal ? esc(p.goal) : 'Pas encore d\u2019objectif précis') +
-      (p.deadline ? ' · échéance ' + frShort(p.deadline) : '') + '</div></div>';
+    var pr = prog(p), c = coverOf(p);
+    return '<div class="card proj prow" data-act="openproj" data-id="' + p.id + '">' +
+      (c ? '<img class="pth" src="' + esc(c) + '" alt="">' : '<div class="pth" style="' + phStyle(p.name) + '">' + esc(p.name.charAt(0).toUpperCase()) + '</div>') +
+      '<div class="pbody"><div class="phead"><b>' + esc(p.name) + '</b><span class="mut">' + pr.pct + '%</span></div>' +
+      '<div class="bar"><i style="width:' + pr.pct + '%"></i></div>' +
+      '<div class="mut small">' + (p.goal ? esc(p.goal) : 'Pas encore d’objectif précis') +
+      (p.deadline ? ' · échéance ' + frShort(p.deadline) : '') + '</div></div></div>';
   };
   var h = '<button class="btn" data-act="newproj">+ Nouveau projet</button><h3>En cours</h3>';
-  h += act.length ? act.map(card).join('') : '<div class="card empty">Aucun projet pour l\u2019instant.</div>';
+  h += act.length ? act.map(card).join('') : '<div class="card empty">Aucun projet pour l’instant.</div>';
   if (fin.length) h += '<h3>Terminés</h3>' + fin.map(card).join('');
   return h;
 }
@@ -242,21 +329,32 @@ function vProject(id) {
   var pr = prog(p);
   var ts = S.tasks.filter(function (t) { return t.projectId === id; });
   var rw = function (t) { return row(t, t.repeat === 'none' ? t.date : today()); };
+  var c = coverOf(p);
   var h = '<button class="link" data-act="backproj">‹ Projets</button>' +
+    (c ? '<img class="banner" src="' + esc(c) + '" alt="">' : '') +
     '<section class="card"><h2>' + esc(p.name) + '</h2>' +
     (p.goal ? '<p>' + esc(p.goal) + '</p>' : '') +
     (p.deadline ? '<p class="mut">Échéance : ' + fr(p.deadline) + '</p>' : '') +
     '<div class="bar"><i style="width:' + pr.pct + '%"></i></div>' +
     '<div class="mut small">' + pr.k + ' sur ' + pr.n + ' tâches terminées</div>' +
     '<button class="link" data-act="editproj" data-id="' + id + '">Modifier le projet</button></section>';
+  var ph = p.photos || [];
+  h += '<div class="card"><div class="phead"><b>Photos</b><span class="mut small">' + ph.length + '/12</span></div>' +
+    (ph.length
+      ? '<div class="pgrid">' + ph.map(function (s, i) {
+          return '<img src="' + esc(s) + '" alt="" data-act="viewphoto" data-id="' + id + '" data-i="' + i + '">';
+        }).join('') + '</div>'
+      : '<div class="mut small">Ajoute des photos pour illustrer ton projet : inspiration, avancement, résultat.</div>') +
+    (ph.length < 12 ? '<label class="btn ghost" style="text-align:center">+ Ajouter des photos<input type="file" accept="image/*" multiple data-photo="' + id + '" style="display:none"></label>' : '') +
+    '</div>';
   if (!p.steps.length) {
-    h += '<div class="card tip"><b>Pas encore de plan ?</b><p class="mut">Pars d\u2019un plan simple en 5 étapes. Tu pourras le changer ensuite.</p>' +
+    h += '<div class="card tip"><b>Pas encore de plan ?</b><p class="mut">Pars d’un plan simple en 5 étapes. Tu pourras le changer ensuite.</p>' +
       '<button class="btn orange" data-act="plan" data-id="' + id + '">Utiliser un plan de départ</button></div>';
   }
   p.steps.forEach(function (s, i) {
     var st = ts.filter(function (t) { return t.stepId === s.id; }).sort(function (a, b) { return (a.date + (a.time || '')).localeCompare(b.date + (b.time || '')); });
     h += '<div class="card"><div class="phead"><b>' + (i + 1) + '. ' + esc(s.title) + '</b>' +
-      '<button class="x" data-act="delstep" data-id="' + id + '" data-s="' + s.id + '" aria-label="Supprimer l\u2019étape">×</button></div>' +
+      '<button class="x" data-act="delstep" data-id="' + id + '" data-s="' + s.id + '" aria-label="Supprimer l’étape">×</button></div>' +
       (st.length ? st.map(rw).join('') : '<div class="mut small">Aucune tâche pour cette étape.</div>') +
       '<button class="link" data-act="newtask" data-p="' + id + '" data-s="' + s.id + '">+ tâche</button>' +
       '<button class="link" data-act="stepsug" data-id="' + id + '" data-s="' + s.id + '">💡 Suggérer</button></div>';
@@ -275,8 +373,12 @@ function vSettings() {
   var state = !sup ? 'Ton navigateur ne gère pas les notifications.' :
     perm === 'granted' && S.settings.notif ? 'Rappels activés (appli ouverte ou en arrière-plan).' :
     perm === 'denied' ? 'Bloquées : autorise-les dans les réglages de Chrome pour ce site.' : 'Pas encore activés.';
-  var h = '<div class="card"><b>Rappels</b><p class="mut small">' + state + '</p>' +
-    '<p class="small mut">Une appli web ne peut pas garantir un rappel quand elle est fermée. Pour les moments importants, ajoute-les aussi à l\u2019agenda du téléphone.</p>' +
+  var h = '<div class="card"><b>Démo</b><p class="mut small">Remplis l’appli avec des exemples (projets, photos, prières, statistiques) pour tout essayer. ' +
+    'Tes vraies données sont gardées à part et reviennent quand tu quittes la démo.</p>' +
+    (isDemo() ? '<button class="btn danger" data-act="quitdemo">Quitter la démo</button>' : '<button class="btn orange" data-act="startdemo">Voir la démo</button>') + '</div>';
+  h += '<div class="card"><b>Ton prénom</b><input type="text" data-name="1" value="' + esc(S.settings.name || '') + '" placeholder="Ex : Aboubakar"></div>';
+  h += '<div class="card"><b>Rappels</b><p class="mut small">' + state + '</p>' +
+    '<p class="small mut">Une appli web ne peut pas garantir un rappel quand elle est fermée. Pour les moments importants, ajoute-les aussi à l’agenda du téléphone.</p>' +
     '<button class="btn" data-act="notifon">Activer les rappels</button>' +
     '<button class="btn ghost" data-act="notiftest">Tester un rappel</button></div>';
   h += '<div class="card"><b>Les 5 prières</b><p class="mut small">Règle les heures selon ton lieu. Elles se mettent à jour dans tes tâches.</p>';
@@ -284,11 +386,11 @@ function vSettings() {
     h += '<div class="prayer"><span>🕌 ' + x[1] + '</span><input type="time" data-prayer="' + x[0] + '" value="' + S.settings.prayers[x[0]] + '"></div>';
   });
   h += '<button class="btn" data-act="prayeron">Ajouter les prières à mes tâches</button>' +
-    '<button class="btn ghost" data-act="prayerics">Ajouter à l\u2019agenda du téléphone</button></div>';
+    '<button class="btn ghost" data-act="prayerics">Ajouter à l’agenda du téléphone</button></div>';
   h += '<div class="card"><b>Sauvegarde</b><p class="mut small">Tes données restent sur ce téléphone. Fais une sauvegarde de temps en temps.</p>' +
     '<button class="btn ghost" data-act="export">Exporter mes données</button>' +
     '<label class="btn ghost" style="text-align:center">Importer une sauvegarde<input type="file" id="imp" accept="application/json" style="display:none"></label></div>';
-  h += '<div class="card mut small">Nizam, étape 1 : tâches, projets, prières et rappels. À venir : concentration, lecture, oral, culture et formation.<br>Version installée : ' + APP_VERSION + '</div>';
+  h += '<div class="card mut small">Nizam : tâches, projets, prières, rappels et photos. À venir : concentration, lecture, oral, culture et formation.<br>Version installée : ' + APP_VERSION + '</div>';
   return h;
 }
 
@@ -299,6 +401,7 @@ function render() {
   else if (tab === 'tasks') v.innerHTML = vTasks();
   else if (tab === 'projects') v.innerHTML = curProj ? vProject(curProj) : vProjects();
   else v.innerHTML = vSettings();
+  if (isDemo()) v.innerHTML = demoBar() + v.innerHTML;
   document.querySelectorAll('.tabs button').forEach(function (b) { b.classList.toggle('on', b.dataset.tab === tab); });
   $('#fab').style.display = tab === 'settings' ? 'none' : 'flex';
   $('#sub').textContent = tab === 'today' ? fr(today()) : TITLES[tab];
@@ -348,6 +451,162 @@ function openProject(p) {
     '<label>Résultat final voulu<textarea name="goal" rows="3" placeholder="Que veux-tu avoir à la fin ?">' + esc(x.goal) + '</textarea></label>' +
     '<label>Échéance (facultatif)<input type="date" name="deadline" value="' + (x.deadline || '') + '"></label>' +
     '<button class="btn" type="submit">Enregistrer</button></form>');
+}
+
+/* ---------- Démo ---------- */
+function isDemo() { try { return localStorage.getItem('nizam.demo') === '1'; } catch (e) { return false; } }
+function demoBar() {
+  return '<div class="demo-bar"><span>Mode démo : tes vraies données sont gardées à part.</span><button data-act="quitdemo">Quitter la démo</button></div>';
+}
+function svgPhoto(a, b, kind, label) {
+  var shapes = {
+    sun: '<circle cx="610" cy="130" r="70" fill="#FFD27A"/><polygon points="120,360 330,300 400,380 190,440" fill="#12356B" opacity=".85"/><polygon points="420,300 630,250 700,320 490,380" fill="#12356B" opacity=".85"/>',
+    book: '<rect x="140" y="110" width="220" height="280" rx="14" fill="#fff" opacity=".92"/><rect x="380" y="110" width="220" height="280" rx="14" fill="#fff" opacity=".78"/><rect x="170" y="160" width="160" height="14" fill="' + a + '"/><rect x="170" y="195" width="130" height="14" fill="' + a + '"/>',
+    mic: '<rect x="330" y="80" width="140" height="230" rx="70" fill="#fff" opacity=".92"/><rect x="392" y="320" width="16" height="70" fill="#fff"/><rect x="330" y="385" width="140" height="16" rx="8" fill="#fff"/>',
+    video: '<rect x="150" y="90" width="500" height="290" rx="26" fill="#fff" opacity=".92"/><polygon points="360,170 360,300 470,235" fill="' + a + '"/>'
+  };
+  var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="' + a + '"/><stop offset="1" stop-color="' + b + '"/></linearGradient></defs>' +
+    '<rect width="800" height="500" fill="url(#g)"/>' + shapes[kind] +
+    '<text x="40" y="465" font-size="40" font-family="sans-serif" font-weight="700" fill="#fff">' + label + '</text></svg>';
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+}
+function buildDemo() {
+  var T = today(), D = function (n) { return addDays(T, n); };
+  var now = new Date(), hm = pad(now.getHours()) + ':' + pad(now.getMinutes());
+  var d = defaults();
+  d.settings.name = S.settings.name;
+  d.settings.prayers = Object.assign({}, S.settings.prayers);
+  var mk = function (title, day, time, repeat, o) {
+    var t = Object.assign({ id: uid(), title: title, date: day, time: time || '', repeat: repeat || 'none', projectId: '', stepId: '', done: {} }, o || {});
+    d.tasks.push(t); return t;
+  };
+  var fill = function (t, from, to, skip) {
+    for (var i = from; i <= to; i++) { if (!skip || !skip(i)) t.done[D(i)] = 1; }
+  };
+  // Les 5 prières, avec un historique de 14 jours
+  PRAYERS.forEach(function (x, k) {
+    var t = mk(x[1], D(-13), d.settings.prayers[x[0]], 'daily', { prayerKey: x[0] });
+    fill(t, -13, -1, function (i) { return (i + k * 3) % 9 === 0; });
+    if (t.time <= hm) t.done[T] = 1;
+  });
+  // Habitudes du quotidien
+  var h1 = mk('Adhkar du matin', D(-13), '06:00', 'daily'); fill(h1, -13, 0);
+  var h2 = mk('Parler 1 minute sur un sujet au hasard', D(-13), '07:30', 'daily'); fill(h2, -13, 0, function (i) { return i === -2; });
+  var h3 = mk('Lire 20 minutes', D(-13), '21:00', 'daily'); fill(h3, -13, -1, function (i) { return i === -5; });
+  var w1 = mk('Faire le point de la semaine', D(-7), '18:00', 'weekly'); w1.done[D(-7)] = 1;
+  mk('Appeler le fournisseur de panneaux', D(0), '10:00');
+  mk('Relancer 3 clients qui attendent un devis', D(-1), '');
+
+  var step = function (title) { return { id: uid(), title: title }; };
+  var pt = function (p, si, title, day, time, isDone) {
+    var t = mk(title, D(day), time, 'none', { projectId: p.id, stepId: p.steps[si].id });
+    if (isDone) t.done[t.date] = 1;
+    return t;
+  };
+
+  var p1 = { id: uid(), name: 'Livre : l’art de parler en public', goal: 'Écrire et publier mon premier guide d’art oratoire', deadline: D(30), done: false, cover: 0,
+    steps: PLAN.map(function (s) { return step(s); }),
+    photos: [svgPhoto('#1B4F9C', '#12356B', 'book', 'Mon livre'), svgPhoto('#F28C28', '#D9741A', 'mic', 'Art oratoire'), svgPhoto('#2E9E6B', '#1B4F9C', 'book', 'Chapitres')] };
+  pt(p1, 0, 'Écrire en une phrase le résultat final', -6, '', 1);
+  pt(p1, 0, 'Fixer une date limite réaliste', -5, '', 1);
+  pt(p1, 1, 'Noter toutes les actions (10 minutes)', -3, '', 1);
+  pt(p1, 1, 'Regrouper les actions en grandes parties', -1, '', 1);
+  pt(p1, 1, 'Choisir les 3 premiers chapitres', 0, '09:00', 0);
+  pt(p1, 2, 'Écrire le chapitre 1', 1, '08:00', 0);
+  pt(p1, 2, 'Écrire le chapitre 2', 3, '08:00', 0);
+  pt(p1, 3, 'Faire relire par un ami', 10, '', 0);
+
+  var p2 = { id: uid(), name: 'Chaîne vidéo Albidaya', goal: 'Publier 12 vidéos de français pour arabophones', deadline: D(45), done: false, cover: 0,
+    steps: ['Préparer les scripts', 'Tourner les vidéos', 'Monter et publier'].map(function (s) { return step(s); }),
+    photos: [svgPhoto('#F28C28', '#C0392B', 'video', 'Albidaya'), svgPhoto('#1B4F9C', '#8E44AD', 'video', 'Vidéo 1')] };
+  pt(p2, 0, 'Écrire 3 scripts', -2, '', 1);
+  pt(p2, 1, 'Tourner la vidéo 1', 0, '16:30', 0);
+  pt(p2, 2, 'Monter la vidéo 1', 1, '', 0);
+  pt(p2, 2, 'Publier sur TikTok', 2, '18:00', 0);
+
+  var p3 = { id: uid(), name: 'Installation solaire chez un client', goal: 'Livrer une installation propre, dans les délais', deadline: D(14), done: false, cover: 0,
+    steps: ['Visite technique', 'Devis', 'Installation'].map(function (s) { return step(s); }),
+    photos: [svgPhoto('#F28C28', '#1B4F9C', 'sun', 'Barkey Light'), svgPhoto('#1B4F9C', '#12356B', 'sun', 'Panneaux'), svgPhoto('#2E9E6B', '#12356B', 'sun', 'Chantier')] };
+  pt(p3, 0, 'Mesurer la consommation du client', -4, '', 1);
+  pt(p3, 1, 'Envoyer le devis', 1, '11:00', 0);
+  pt(p3, 2, 'Commander les panneaux', 3, '', 0);
+  pt(p3, 2, 'Installer le kit', 6, '07:30', 0);
+
+  d.projects.push(p1, p2, p3);
+  return d;
+}
+function startDemo() {
+  try {
+    if (!isDemo()) localStorage.setItem('nizam.real', localStorage.getItem(KEY) || '');
+    localStorage.setItem('nizam.demo', '1');
+  } catch (e) { toast('Impossible de lancer la démo'); return; }
+  S = buildDemo();
+  save();
+  tab = 'today'; curProj = null; prayersOpen = false;
+  render(); window.scrollTo(0, 0);
+  toast('Démo chargée. Teste tout, puis quitte la démo dans Réglages.');
+}
+function quitDemo() {
+  try {
+    var real = localStorage.getItem('nizam.real');
+    if (real) localStorage.setItem(KEY, real); else localStorage.removeItem(KEY);
+    localStorage.removeItem('nizam.real');
+    localStorage.removeItem('nizam.demo');
+  } catch (e) {}
+  S = load();
+  tab = 'today'; curProj = null; closeSheet();
+  render(); window.scrollTo(0, 0);
+  toast('Démo quittée : tes données sont revenues.');
+}
+
+/* ---------- Photos de projet ---------- */
+function shrink(file, cb) {
+  var fr = new FileReader();
+  fr.onerror = function () { cb(null); };
+  fr.onload = function () {
+    var im = new Image();
+    im.onerror = function () { cb(null); };
+    im.onload = function () {
+      var r = Math.min(1, 720 / Math.max(im.width, im.height));
+      var c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(im.width * r));
+      c.height = Math.max(1, Math.round(im.height * r));
+      c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+      cb(c.toDataURL('image/jpeg', 0.68));
+    };
+    im.src = fr.result;
+  };
+  fr.readAsDataURL(file);
+}
+function addPhotos(pid, files) {
+  var p = find(S.projects, pid);
+  if (!p) return;
+  p.photos = p.photos || [];
+  var list = Array.prototype.slice.call(files, 0, Math.max(0, 12 - p.photos.length));
+  if (!list.length) { toast('Maximum 12 photos par projet'); return; }
+  var left = list.length, added = 0;
+  list.forEach(function (f) {
+    shrink(f, function (url) {
+      if (url) {
+        p.photos.push(url);
+        if (save()) added++; else p.photos.pop();
+      }
+      if (--left === 0) {
+        render();
+        toast(added ? added + (added > 1 ? ' photos ajoutées' : ' photo ajoutée') : 'Impossible d’ajouter la photo');
+      }
+    });
+  });
+}
+function openPhoto(pid, i) {
+  var p = find(S.projects, pid);
+  if (!p || !p.photos || !p.photos[i]) return;
+  openSheet('<img class="bigimg" src="' + esc(p.photos[i]) + '" alt="">' +
+    ((p.cover || 0) === i
+      ? '<p class="mut small" style="text-align:center">Photo de couverture du projet</p>'
+      : '<button class="btn orange" data-act="setcover" data-id="' + pid + '" data-i="' + i + '">Définir comme couverture</button>') +
+    '<button class="btn danger" data-act="delphoto" data-id="' + pid + '" data-i="' + i + '">Supprimer la photo</button>' +
+    '<button class="btn ghost" data-act="closemodal">Fermer</button>');
 }
 
 /* ---------- Suggestions ---------- */
@@ -441,6 +700,7 @@ function notify(title, body, tag) {
 }
 var minutes = function (hm) { var a = hm.split(':').map(Number); return a[0] * 60 + a[1]; };
 function tick() {
+  if (isDemo()) return;
   if (!S.settings.notif || !('Notification' in window) || Notification.permission !== 'granted') return;
   var now = new Date(), d = ymd(now), hm = pad(now.getHours()) + ':' + pad(now.getMinutes());
   var changed = false;
@@ -480,6 +740,24 @@ document.addEventListener('click', function (e) {
   }
   else if (a === 'edit') openTask(find(S.tasks, id));
   else if (a === 'newtask') openTask(null, { p: el.dataset.p, s: el.dataset.s });
+  else if (a === 'togglepray') { prayersOpen = !prayersOpen; render(); }
+  else if (a === 'startdemo') {
+    if (confirm('Charger les données de démonstration ? Tes vraies données sont gardées à part.')) startDemo();
+  }
+  else if (a === 'quitdemo') quitDemo();
+  else if (a === 'viewphoto') openPhoto(id, Number(el.dataset.i));
+  else if (a === 'setcover') {
+    var pc = find(S.projects, id); pc.cover = Number(el.dataset.i); save(); closeSheet(); render();
+  }
+  else if (a === 'delphoto') {
+    if (confirm('Supprimer cette photo ?')) {
+      var pd = find(S.projects, id), k = Number(el.dataset.i);
+      pd.photos.splice(k, 1);
+      var cv = pd.cover || 0;
+      if (cv === k || cv > pd.photos.length - 1) pd.cover = 0; else if (k < cv) pd.cover = cv - 1;
+      save(); closeSheet(); render();
+    }
+  }
   else if (a === 'suggest') openSuggest('all');
   else if (a === 'sugdom') openSuggest(el.dataset.dom);
   else if (a === 'sugmore') openSuggest(sugDom);
@@ -545,6 +823,7 @@ document.addEventListener('click', function (e) {
     toast('Ouvre le fichier pour ajouter les prières à ton agenda');
   }
   else if (a === 'export') {
+    if (isDemo()) { toast('Quitte la démo avant d\u2019exporter'); return; }
     download('nizam-sauvegarde-' + today() + '.json', JSON.stringify(S), 'application/json');
   }
 });
@@ -584,6 +863,11 @@ document.addEventListener('change', function (e) {
   var el = e.target;
   if (el.name === 'projectId' && el.form && el.form.id === 'tform') {
     el.form.elements.stepId.innerHTML = stepOptions(el.value, '');
+  } else if (el.dataset && el.dataset.name) {
+    S.settings.name = el.value.trim(); save(); toast('Prénom enregistré');
+  } else if (el.dataset && el.dataset.photo) {
+    if (el.files && el.files.length) addPhotos(el.dataset.photo, el.files);
+    el.value = '';
   } else if (el.dataset && el.dataset.prayer) {
     var k = el.dataset.prayer;
     if (!el.value) return;
@@ -591,6 +875,7 @@ document.addEventListener('change', function (e) {
     S.tasks.forEach(function (t) { if (t.prayerKey === k) t.time = el.value; });
     save(); toast('Heure enregistrée');
   } else if (el.id === 'imp' && el.files[0]) {
+    if (isDemo()) { toast('Quitte la démo avant d\u2019importer'); el.value = ''; return; }
     var r = new FileReader();
     r.onload = function () {
       try {
