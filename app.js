@@ -18,6 +18,69 @@ var PLAN = [
   'Terminer et publier'
 ];
 
+var DOMAINS = [
+  ['solaire', 'Solaire', [
+    'Relancer 3 clients qui attendent un devis',
+    'Préparer le devis du prochain client',
+    'Mettre à jour la liste de prix du matériel solaire',
+    'Appeler un ancien client pour prendre de ses nouvelles',
+    'Publier une photo ou une vidéo d’une installation réalisée',
+    'Vérifier le stock de matériel de Barkey Light'
+  ]],
+  ['contenu', 'Contenu', [
+    'Écrire le script d’une vidéo courte',
+    'Tourner et publier une vidéo TikTok',
+    'Répondre aux messages des apprenants sur WhatsApp',
+    'Planifier les contenus de la semaine',
+    'Préparer la prochaine leçon d’Albidaya',
+    'Préparer un exercice pour English Next Level'
+  ]],
+  ['formation', 'Formation', [
+    'Suivre une leçon de formation pendant 30 minutes',
+    'Pratiquer une compétence technique pendant 30 minutes',
+    'Noter 3 choses apprises aujourd’hui',
+    'Tester un nouvel outil et noter ce qu’il apporte',
+    'Terminer un module de formation commencé'
+  ]],
+  ['oral', 'Oral', [
+    'Parler 1 minute sur un sujet pris au hasard',
+    'Lire un texte à voix haute pendant 5 minutes en soignant le ton',
+    'Répéter une intervention devant le miroir',
+    'Apprendre 3 mots nouveaux et les utiliser dans une phrase',
+    'Résumer à voix haute ce que tu as appris aujourd’hui'
+  ]],
+  ['lecture', 'Lecture', [
+    'Lire 20 minutes sans téléphone',
+    'Noter une citation du livre en cours',
+    'Résumer en 3 phrases ce que tu as lu',
+    'Choisir le prochain livre à lire'
+  ]],
+  ['foi', 'Foi', [
+    'Réviser un passage du Coran pendant 15 minutes',
+    'Adhkar du matin',
+    'Adhkar du soir'
+  ]],
+  ['sante', 'Santé', [
+    'Marcher 20 minutes',
+    'Préparer les 3 priorités de demain',
+    'Faire le point de la semaine (15 minutes)',
+    'Se coucher à heure fixe ce soir'
+  ]]
+];
+var STEP_SUG = [
+  ['Écrire en une phrase le résultat final', 'Noter pour qui et pourquoi tu fais ce projet', 'Fixer une date limite réaliste'],
+  ['Noter toutes les actions sans les trier (10 minutes)', 'Regrouper les actions en grandes étapes', 'Choisir les 3 premières actions à faire'],
+  ['Travailler 25 minutes sans corriger', 'Faire la première partie, même imparfaite', 'Terminer une version simple et incomplète'],
+  ['Montrer le résultat à une personne et noter ses remarques', 'Corriger les 3 problèmes principaux', 'Faire une dernière relecture'],
+  ['Préparer ce qu’il faut pour publier', 'Publier', 'Annoncer le résultat']
+];
+var GENERIC_STEP = [
+  'Définir la prochaine action concrète',
+  'Travailler 25 minutes dessus',
+  'Noter ce qui te bloque et une solution possible'
+];
+var curSug = [], sugCtx = null, sugDom = 'all';
+
 function defaults() {
   var p = {};
   PRAYERS.forEach(function (x) { p[x[0]] = x[2]; });
@@ -133,7 +196,7 @@ function vToday() {
   var h = '<section class="card hero"><div><div class="big">' + done + '/' + all.length +
     '</div><div class="mut">tâches faites aujourd\u2019hui</div></div><div class="ring" style="--p:' + pct + '"><span>' + pct + '%</span></div></section>';
   if (over.length) h += '<h3>En retard</h3><div class="card">' + over.map(function (t) { return row(t, t.date, true); }).join('') + '</div>';
-  h += '<h3>Ma journée</h3>';
+  h += '<button class="btn orange" data-act="suggest">💡 Suggérer une tâche</button><h3>Ma journée</h3>';
   h += list.length
     ? '<div class="card">' + list.map(function (t) { return row(t, d); }).join('') + '</div>'
     : '<div class="card empty">Rien de prévu. Appuie sur + pour ajouter une tâche.</div>';
@@ -194,7 +257,8 @@ function vProject(id) {
     h += '<div class="card"><div class="phead"><b>' + (i + 1) + '. ' + esc(s.title) + '</b>' +
       '<button class="x" data-act="delstep" data-id="' + id + '" data-s="' + s.id + '" aria-label="Supprimer l\u2019étape">×</button></div>' +
       (st.length ? st.map(rw).join('') : '<div class="mut small">Aucune tâche pour cette étape.</div>') +
-      '<button class="link" data-act="newtask" data-p="' + id + '" data-s="' + s.id + '">+ tâche</button></div>';
+      '<button class="link" data-act="newtask" data-p="' + id + '" data-s="' + s.id + '">+ tâche</button>' +
+      '<button class="link" data-act="stepsug" data-id="' + id + '" data-s="' + s.id + '">💡 Suggérer</button></div>';
   });
   var freeTs = ts.filter(function (t) { return !t.stepId || !p.steps.some(function (s) { return s.id === t.stepId; }); });
   if (freeTs.length) h += '<div class="card"><b>Autres tâches</b>' + freeTs.map(rw).join('') + '</div>';
@@ -252,7 +316,7 @@ function stepOptions(pid, sel) {
 
 function openTask(t, pre) {
   var isNew = !t;
-  var x = t || { title: '', date: tab === 'tasks' ? viewDate : today(), time: '', repeat: 'none',
+  var x = t || { title: (pre && pre.title) || '', date: tab === 'tasks' ? viewDate : today(), time: '', repeat: 'none',
     projectId: (pre && pre.p) || '', stepId: (pre && pre.s) || '' };
   var prs = S.projects.filter(function (p) { return !p.done || p.id === x.projectId; });
   var popt = '<option value="">Aucun</option>' + prs.map(function (p) {
@@ -283,6 +347,43 @@ function openProject(p) {
     '<label>Résultat final voulu<textarea name="goal" rows="3" placeholder="Que veux-tu avoir à la fin ?">' + esc(x.goal) + '</textarea></label>' +
     '<label>Échéance (facultatif)<input type="date" name="deadline" value="' + (x.deadline || '') + '"></label>' +
     '<button class="btn" type="submit">Enregistrer</button></form>');
+}
+
+/* ---------- Suggestions ---------- */
+function sample(arr, n) {
+  var a = arr.slice(), o = [];
+  while (a.length && o.length < n) o.push(a.splice(Math.floor(Math.random() * a.length), 1)[0]);
+  return o;
+}
+function sugList(title) {
+  return '<h2>' + title + '</h2>';
+}
+function sugItems() {
+  return curSug.map(function (t, i) {
+    return '<div class="sug" data-act="sugpick" data-i="' + i + '"><span>' + esc(t) + '</span><b>+</b></div>';
+  }).join('');
+}
+function openSuggest(dom) {
+  sugCtx = null; sugDom = dom;
+  var pool = [];
+  DOMAINS.forEach(function (x) { if (dom === 'all' || dom === x[0]) x[2].forEach(function (t) { pool.push(t); }); });
+  curSug = sample(pool, 5);
+  var chips = '<button class="chip' + (dom === 'all' ? ' on' : '') + '" data-act="sugdom" data-dom="all">Tout</button>' +
+    DOMAINS.map(function (x) {
+      return '<button class="chip' + (dom === x[0] ? ' on' : '') + '" data-act="sugdom" data-dom="' + x[0] + '">' + x[1] + '</button>';
+    }).join('');
+  openSheet(sugList('Suggestions') + '<p class="mut small">Touche une idée pour la transformer en tâche, avec la date et l’heure de ton choix.</p>' +
+    '<div class="chips">' + chips + '</div>' + sugItems() +
+    '<button class="btn ghost" data-act="sugmore">Autres idées</button>');
+}
+function openStepSuggest(pid, sid) {
+  var p = find(S.projects, pid);
+  var i = p.steps.map(function (s) { return s.id; }).indexOf(sid);
+  var step = p.steps[i];
+  var k = PLAN.indexOf(step.title);
+  curSug = (k >= 0 ? STEP_SUG[k] : GENERIC_STEP).slice();
+  sugCtx = { p: pid, s: sid };
+  openSheet(sugList('Idées pour cette étape') + '<p class="mut small">' + esc(step.title) + '</p>' + sugItems());
 }
 
 /* ---------- Prières ---------- */
@@ -378,6 +479,14 @@ document.addEventListener('click', function (e) {
   }
   else if (a === 'edit') openTask(find(S.tasks, id));
   else if (a === 'newtask') openTask(null, { p: el.dataset.p, s: el.dataset.s });
+  else if (a === 'suggest') openSuggest('all');
+  else if (a === 'sugdom') openSuggest(el.dataset.dom);
+  else if (a === 'sugmore') openSuggest(sugDom);
+  else if (a === 'stepsug') openStepSuggest(id, el.dataset.s);
+  else if (a === 'sugpick') {
+    var title = curSug[Number(el.dataset.i)];
+    openTask(null, sugCtx ? { p: sugCtx.p, s: sugCtx.s, title: title } : { title: title });
+  }
   else if (a === 'deltask') {
     if (confirm('Supprimer cette tâche ?')) { S.tasks = S.tasks.filter(function (x) { return x.id !== id; }); save(); closeSheet(); render(); }
   }
