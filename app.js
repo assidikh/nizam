@@ -3,6 +3,7 @@
 
 /* ---------- Données ---------- */
 var KEY = 'nizam.v1';
+var APP_VERSION = '2026-12-06-b';
 var PRAYERS = [
   ['fajr', 'Fajr', '04:45'],
   ['dhuhr', 'Dhohr', '12:05'],
@@ -287,7 +288,7 @@ function vSettings() {
   h += '<div class="card"><b>Sauvegarde</b><p class="mut small">Tes données restent sur ce téléphone. Fais une sauvegarde de temps en temps.</p>' +
     '<button class="btn ghost" data-act="export">Exporter mes données</button>' +
     '<label class="btn ghost" style="text-align:center">Importer une sauvegarde<input type="file" id="imp" accept="application/json" style="display:none"></label></div>';
-  h += '<div class="card mut small">Nizam, étape 1 : tâches, projets, prières et rappels. À venir : concentration, lecture, oral, culture et formation.</div>';
+  h += '<div class="card mut small">Nizam, étape 1 : tâches, projets, prières et rappels. À venir : concentration, lecture, oral, culture et formation.<br>Version installée : ' + APP_VERSION + '</div>';
   return h;
 }
 
@@ -608,7 +609,22 @@ document.addEventListener('visibilitychange', function () {
   if (!document.hidden) { if (tab === 'today') render(); tick(); }
 });
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); });
+  var hadController = !!navigator.serviceWorker.controller;
+  var reloading = false;
+  // Quand une nouvelle version prend la main, l'appli se recharge toute seule.
+  navigator.serviceWorker.addEventListener('controllerchange', function () {
+    if (!hadController) { hadController = true; return; } // tout premier chargement : rien à recharger
+    if (reloading) return;
+    reloading = true;
+    location.reload();
+  });
+  window.addEventListener('load', function () {
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(function (reg) {
+      reg.update();
+      document.addEventListener('visibilitychange', function () { if (!document.hidden) reg.update(); });
+      setInterval(function () { reg.update(); }, 30 * 60 * 1000);
+    }).catch(function () {});
+  });
 }
 render();
 tick();
