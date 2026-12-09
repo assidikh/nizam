@@ -3,7 +3,7 @@
 
 /* ---------- Données ---------- */
 var KEY = 'nizam.v1';
-var APP_VERSION = '2026-12-06-c';
+var APP_VERSION = '2026-12-09-a';
 var PRAYERS = [
   ['fajr', 'Fajr', '04:45'],
   ['dhuhr', 'Dhohr', '12:05'],
@@ -81,11 +81,19 @@ var GENERIC_STEP = [
   'Noter ce qui te bloque et une solution possible'
 ];
 var curSug = [], sugCtx = null, sugDom = 'all';
+var ACC_TYPES = [['cash', 'Espèces', '💵'], ['mobile', 'Mobile Money', '📱'], ['bank', 'Banque', '🏦'], ['save', 'Épargne', '🐖'], ['other', 'Autre', '👛']];
+var DEF_CATS = [
+  ['exp', 'Alimentation', '🍽️'], ['exp', 'Transport', '🚗'], ['exp', 'Logement', '🏠'], ['exp', 'Factures', '💡'],
+  ['exp', 'Téléphone et data', '📱'], ['exp', 'Santé', '💊'], ['exp', 'Formation', '📚'], ['exp', 'Matériel professionnel', '🧰'],
+  ['exp', 'Dons et sadaqa', '🤲'], ['exp', 'Loisirs', '🎉'], ['exp', 'Vêtements', '👕'], ['exp', 'Frais', '🏷️'], ['exp', 'Autre dépense', '🧾'],
+  ['inc', 'Barkey Light', '☀️'], ['inc', 'Ventes numériques', '💻'], ['inc', 'Prestations', '💼'], ['inc', 'Cadeau', '🎁'], ['inc', 'Autre revenu', '💰']
+];
+var EMOJIS = ['🍽️', '🚗', '🏠', '💡', '📱', '💊', '📚', '🧰', '🤲', '🎉', '👕', '☀️', '💻', '💼', '🎁', '💰', '🛒', '✈️', '🐖', '🏷️'];
 
 function defaults() {
   var p = {};
   PRAYERS.forEach(function (x) { p[x[0]] = x[2]; });
-  return { tasks: [], projects: [], settings: { notif: false, name: 'Aboubakar', prayers: p }, notified: {} };
+  return { tasks: [], projects: [], settings: { notif: false, name: 'Aboubakar', prayers: p }, notified: {}, money: defaultMoney() };
 }
 function load() {
   var d = defaults();
@@ -95,6 +103,7 @@ function load() {
       d.tasks = s.tasks || [];
       d.projects = s.projects || [];
       d.notified = s.notified || {};
+      d.money = normMoney(s.money);
       if (s.settings) {
         d.settings.notif = !!s.settings.notif;
         if (s.settings.name != null) d.settings.name = s.settings.name;
@@ -396,6 +405,9 @@ function vSettings() {
 
 var TITLES = { today: null, tasks: 'Mes tâches', projects: 'Mes projets', settings: 'Réglages' };
 function render() {
+  if (moneyMode) { renderMoney(); return; }
+  document.body.classList.remove('money');
+  setMoneyBtn(false);
   var v = $('#view');
   if (tab === 'today') v.innerHTML = vToday();
   else if (tab === 'tasks') v.innerHTML = vTasks();
@@ -533,6 +545,7 @@ function buildDemo() {
   pt(p3, 2, 'Installer le kit', 6, '07:30', 0);
 
   d.projects.push(p1, p2, p3);
+  d.money = demoMoney();
   return d;
 }
 function startDemo() {
@@ -729,6 +742,7 @@ document.addEventListener('click', function (e) {
   var a = el.dataset.act, id = el.dataset.id;
   if (a === 'tab') { tab = el.dataset.tab; if (tab !== 'projects') curProj = null; if (tab === 'tasks') viewDate = today(); render(); window.scrollTo(0, 0); }
   else if (a === 'fab') {
+    if (moneyMode) { openTx(); return; }
     if (tab === 'projects' && !curProj) openProject();
     else openTask(null, tab === 'projects' && curProj ? { p: curProj } : null);
   }
@@ -740,6 +754,7 @@ document.addEventListener('click', function (e) {
   }
   else if (a === 'edit') openTask(find(S.tasks, id));
   else if (a === 'newtask') openTask(null, { p: el.dataset.p, s: el.dataset.s });
+  else if (a.indexOf('m_') === 0) { moneyClick(a, el); }
   else if (a === 'togglepray') { prayersOpen = !prayersOpen; render(); }
   else if (a === 'startdemo') {
     if (confirm('Charger les données de démonstration ? Tes vraies données sont gardées à part.')) startDemo();
@@ -888,6 +903,430 @@ document.addEventListener('change', function (e) {
     r.readAsText(el.files[0]);
   }
 });
+
+/* ---------- Argent ---------- */
+var moneyMode = false, mTab = 'home', mMonth = today().slice(0, 7), mFilter = 'all', mAccF = '';
+
+function defaultMoney() {
+  return {
+    accounts: [],
+    cats: DEF_CATS.map(function (c, i) { return { id: 'dc' + i, type: c[0], name: c[1], emoji: c[2], budget: 0 }; }),
+    tx: [],
+    hide: false
+  };
+}
+function normMoney(m) {
+  var d = defaultMoney();
+  if (!m) return d;
+  return { accounts: m.accounts || [], cats: m.cats || d.cats, tx: m.tx || [], hide: !!m.hide };
+}
+function fmtN(n) { return S.money.hide ? '••••' : Math.round(Math.abs(n)).toLocaleString('fr-FR') + ' FCFA'; }
+function fmt(n) { return (Math.round(n) < 0 && !S.money.hide ? '−' : '') + fmtN(n); }
+function fmtS(n) {
+  var r = Math.round(n);
+  return S.money.hide ? '••••' : (r > 0 ? '+' : r < 0 ? '−' : '') + fmtN(n);
+}
+function accType(t) { return ACC_TYPES.filter(function (x) { return x[0] === t; })[0] || ACC_TYPES[4]; }
+function mCat(id) { return find(S.money.cats, id); }
+function mAcc(id) { return find(S.money.accounts, id); }
+function accBal(a) {
+  var b = Number(a.open) || 0;
+  S.money.tx.forEach(function (t) {
+    var n = Number(t.amount) || 0;
+    if (t.type === 'inc' && t.accId === a.id) b += n;
+    else if (t.type === 'exp' && t.accId === a.id) b -= n;
+    else if (t.type === 'tr') { if (t.accId === a.id) b -= n; if (t.toId === a.id) b += n; }
+  });
+  return b;
+}
+function mTotal() { return S.money.accounts.reduce(function (s, a) { return s + accBal(a); }, 0); }
+function monthSum(key) {
+  var r = { inc: 0, exp: 0 };
+  S.money.tx.forEach(function (t) {
+    if ((t.type === 'inc' || t.type === 'exp') && t.date.slice(0, 7) === key) r[t.type] += Number(t.amount) || 0;
+  });
+  return r;
+}
+function monthShift(key, n) {
+  var a = key.split('-').map(Number), d = new Date(a[0], a[1] - 1 + n, 1);
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1);
+}
+function monthLabel(key) {
+  var a = key.split('-').map(Number);
+  var s = new Date(a[0], a[1] - 1, 1).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+function shortMonth(key) {
+  var a = key.split('-').map(Number);
+  return new Date(a[0], a[1] - 1, 1).toLocaleDateString('fr-FR', { month: 'short' });
+}
+function dayLabel(d) {
+  var s = parse(d).toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+function sortedTx(list) {
+  return list.slice().sort(function (a, b) { return b.date.localeCompare(a.date) || (b.ts || 0) - (a.ts || 0); });
+}
+function monthNav() {
+  return '<div class="nav"><button data-act="m_month" data-n="-1">‹</button><div class="d">' + monthLabel(mMonth) +
+    '</div><button data-act="m_month" data-n="1">›</button></div>';
+}
+function txRow(t) {
+  var c = mCat(t.catId), a = mAcc(t.accId), b = t.toId ? mAcc(t.toId) : null;
+  var emoji, title, cls, amt, sub;
+  if (t.type === 'tr') {
+    emoji = '🔁'; title = (a ? esc(a.name) : '?') + ' → ' + (b ? esc(b.name) : '?'); cls = 'mt'; amt = fmtN(t.amount);
+    sub = t.note ? esc(t.note) : 'Transfert';
+  } else {
+    emoji = c ? c.emoji : (t.type === 'inc' ? '💰' : '🧾');
+    title = c ? esc(c.name) : 'Sans catégorie';
+    cls = t.type === 'inc' ? 'mp' : 'mn';
+    amt = (t.type === 'inc' ? '+' : '−') + fmtN(t.amount);
+    sub = [t.note ? esc(t.note) : '', a ? esc(a.name) : ''].filter(Boolean).join(' · ');
+  }
+  return '<div class="mrow" data-act="m_edittx" data-id="' + t.id + '"><span class="me">' + emoji + '</span><div class="mb"><b>' + title +
+    '</b><div class="mut small">' + sub + '</div></div><b class="' + cls + '">' + amt + '</b></div>';
+}
+
+/* --- Vues --- */
+function mChart() {
+  var data = [];
+  for (var i = 5; i >= 0; i--) { var k = monthShift(mMonth, -i), s = monthSum(k); data.push({ k: k, i: s.inc, e: s.exp }); }
+  var mx = Math.max.apply(null, data.map(function (x) { return Math.max(x.i, x.e); }).concat([1]));
+  return '<div class="card"><div class="phead"><b>6 derniers mois</b><span class="mut small"><i class="lg li"></i> revenus <i class="lg le"></i> dépenses</span></div><div class="m6">' +
+    data.map(function (x) {
+      return '<div class="m6c"><div class="m6b"><i class="li" style="height:' + Math.round(100 * x.i / mx) + '%"></i><i class="le" style="height:' + Math.round(100 * x.e / mx) + '%"></i></div><span>' + shortMonth(x.k) + '</span></div>';
+    }).join('') + '</div></div>';
+}
+
+function mHome() {
+  var M = S.money, sum = monthSum(mMonth), net = sum.inc - sum.exp;
+  var h = '<section class="mhero"><button class="eye" data-act="m_hide">' + (M.hide ? '🙈 Afficher' : '👁 Masquer') + '</button>' +
+    '<div class="mlab">Total de mon argent</div><div class="mbig">' + fmt(mTotal()) + '</div><div class="mlab">' +
+    M.accounts.length + ' compte' + (M.accounts.length > 1 ? 's' : '') + '</div></section>';
+  if (!M.accounts.length) {
+    return h + '<div class="card tip"><b>Commence par un compte</b><p class="mut">Crée un compte (espèces, Mobile Money, banque…) avec son solde d’aujourd’hui. Ensuite, note chaque dépense et chaque revenu avec le bouton +.</p>' +
+      '<button class="btn orange" data-act="m_newacc">+ Créer mon premier compte</button></div>';
+  }
+  h += monthNav() + '<div class="msum"><div><span>Revenus</span><b class="mp">' + fmt(sum.inc) + '</b></div>' +
+    '<div><span>Dépenses</span><b class="mn">' + fmt(sum.exp) + '</b></div>' +
+    '<div><span>Solde du mois</span><b class="' + (net < 0 ? 'mn' : 'mp') + '">' + fmtS(net) + '</b></div></div>';
+
+  h += '<div class="card"><div class="phead"><b>Mes comptes</b><button class="link" data-act="m_tab" data-mtab="acc">Gérer</button></div>' +
+    M.accounts.map(function (a) {
+      var b = accBal(a), ty = accType(a.type);
+      return '<div class="mrow" data-act="m_editacc" data-id="' + a.id + '"><span class="me">' + ty[2] + '</span><div class="mb"><b>' + esc(a.name) +
+        '</b><div class="mut small">' + ty[1] + '</div></div><b class="' + (b < 0 ? 'mn' : '') + '">' + fmt(b) + '</b></div>';
+    }).join('') + '</div>';
+
+  var by = {};
+  M.tx.forEach(function (t) {
+    if (t.type === 'exp' && t.date.slice(0, 7) === mMonth) { var k = t.catId || '_'; by[k] = (by[k] || 0) + (Number(t.amount) || 0); }
+  });
+  var rows = Object.keys(by).map(function (k) { return { c: mCat(k), n: by[k] }; }).sort(function (a, b) { return b.n - a.n; });
+  h += '<div class="card"><b>Dépenses par catégorie</b>';
+  if (!rows.length) h += '<div class="mut small" style="margin-top:6px">Aucune dépense ce mois-ci.</div>';
+  rows.forEach(function (r) {
+    var pct = sum.exp ? Math.round(100 * r.n / sum.exp) : 0, bud = r.c && r.c.budget > 0 ? r.c.budget : 0;
+    var over = bud && r.n > bud, w = bud ? Math.min(100, Math.round(100 * r.n / bud)) : pct;
+    h += '<div class="cb"><div class="phead"><span>' + (r.c ? r.c.emoji + ' ' + esc(r.c.name) : '🧾 Sans catégorie') + '</span><b>' + fmt(r.n) + '</b></div>' +
+      '<div class="bar' + (over ? ' over' : '') + '"><i style="width:' + w + '%"></i></div><div class="mut small">' +
+      (bud ? (over ? 'Budget dépassé : ' : 'Budget : ') + fmtN(bud) + ' · ' + Math.round(100 * r.n / bud) + '%' : pct + '% des dépenses') + '</div></div>';
+  });
+  h += '</div>' + mChart();
+
+  var last = sortedTx(M.tx).slice(0, 5);
+  h += '<div class="card"><div class="phead"><b>Derniers mouvements</b><button class="link" data-act="m_tab" data-mtab="tx">Tout voir</button></div>' +
+    (last.length ? last.map(txRow).join('') : '<div class="mut small">Aucun mouvement. Appuie sur + pour en ajouter.</div>') + '</div>';
+  return h;
+}
+
+function mTx() {
+  var M = S.money;
+  var chip = function (f, l) { return '<button class="chip' + (mFilter === f ? ' on' : '') + '" data-act="m_filter" data-f="' + f + '">' + l + '</button>'; };
+  var h = monthNav() + '<div class="chips">' + chip('all', 'Tout') + chip('exp', 'Dépenses') + chip('inc', 'Revenus') + chip('tr', 'Transferts') + '</div>';
+  if (M.accounts.length > 1) {
+    h += '<select data-maccf="1" style="margin-bottom:10px"><option value="">Tous les comptes</option>' +
+      M.accounts.map(function (a) { return '<option value="' + a.id + '"' + (a.id === mAccF ? ' selected' : '') + '>' + esc(a.name) + '</option>'; }).join('') + '</select>';
+  }
+  var list = sortedTx(M.tx).filter(function (t) {
+    if (t.date.slice(0, 7) !== mMonth) return false;
+    if (mFilter !== 'all' && t.type !== mFilter) return false;
+    if (mAccF && t.accId !== mAccF && t.toId !== mAccF) return false;
+    return true;
+  });
+  if (!list.length) {
+    h += '<div class="card empty">Aucun mouvement ce mois-ci.</div>';
+  } else {
+    var day = '', open = false;
+    list.forEach(function (t) {
+      if (t.date !== day) { if (open) h += '</div>'; day = t.date; open = true; h += '<h3>' + dayLabel(day) + '</h3><div class="card">'; }
+      h += txRow(t);
+    });
+    if (open) h += '</div>';
+  }
+  h += '<div class="row2"><button class="btn ghost" data-act="m_csv" data-all="0">Exporter ce mois (CSV)</button>' +
+    '<button class="btn ghost" data-act="m_csv" data-all="1">Tout exporter (CSV)</button></div>';
+  return h;
+}
+
+function mAccounts() {
+  var M = S.money;
+  var h = '<button class="btn" data-act="m_newacc">+ Nouveau compte</button>';
+  if (M.accounts.length > 1) h += '<button class="btn orange" data-act="m_transfer">🔁 Faire un transfert</button>';
+  h += '<h3>Mes comptes</h3>';
+  if (!M.accounts.length) return h + '<div class="card empty">Aucun compte. Crée par exemple « Espèces », « Mobile Money » et « Banque ».</div>';
+  h += '<div class="card">' + M.accounts.map(function (a) {
+    var b = accBal(a), ty = accType(a.type);
+    return '<div class="mrow" data-act="m_editacc" data-id="' + a.id + '"><span class="me">' + ty[2] + '</span><div class="mb"><b>' + esc(a.name) +
+      '</b><div class="mut small">' + ty[1] + '</div></div><b class="' + (b < 0 ? 'mn' : '') + '">' + fmt(b) + '</b></div>';
+  }).join('') + '</div><div class="card"><div class="phead"><b>Total</b><b>' + fmt(mTotal()) + '</b></div></div>';
+  return h;
+}
+
+function mCats() {
+  var M = S.money;
+  var list = function (type) {
+    var cs = M.cats.filter(function (c) { return c.type === type; });
+    return '<div class="card">' + (cs.length ? cs.map(function (c) {
+      return '<div class="mrow" data-act="m_editcat" data-id="' + c.id + '"><span class="me">' + esc(c.emoji) + '</span><div class="mb"><b>' + esc(c.name) + '</b>' +
+        (type === 'exp' ? '<div class="mut small">' + (c.budget > 0 ? 'Budget : ' + fmtN(c.budget) + ' par mois' : 'Sans budget') + '</div>' : '') + '</div><span class="mut">›</span></div>';
+    }).join('') : '<div class="mut small">Aucune catégorie.</div>') + '</div>';
+  };
+  return '<h3>Catégories de dépenses</h3>' + list('exp') + '<button class="btn ghost" data-act="m_newcat" data-t="exp">+ Catégorie de dépense</button>' +
+    '<h3>Catégories de revenus</h3>' + list('inc') + '<button class="btn ghost" data-act="m_newcat" data-t="inc">+ Catégorie de revenu</button>' +
+    '<p class="mut small" style="margin-top:14px">Astuce : fixe un budget mensuel sur une catégorie de dépense pour voir quand tu le dépasses.</p>';
+}
+
+/* --- Formulaires --- */
+function openTx(x) {
+  var M = S.money;
+  if (!M.accounts.length) { toast('Crée d’abord un compte'); mTab = 'acc'; closeSheet(); render(); openAcc(); return; }
+  x = x || {};
+  var type = x.type || 'exp';
+  if (type === 'tr' && M.accounts.length < 2) { toast('Il faut au moins 2 comptes pour un transfert'); type = 'exp'; }
+  var accOpts = function (sel) {
+    return M.accounts.map(function (a) { return '<option value="' + a.id + '"' + (a.id === sel ? ' selected' : '') + '>' + esc(a.name) + '</option>'; }).join('');
+  };
+  var accSel = x.accId && mAcc(x.accId) ? x.accId : M.accounts[0].id;
+  var other = M.accounts.filter(function (a) { return a.id !== accSel; })[0];
+  var toSel = x.toId && mAcc(x.toId) ? x.toId : (other ? other.id : '');
+  var catOpts = M.cats.filter(function (c) { return c.type === type; }).map(function (c) {
+    return '<option value="' + c.id + '"' + (c.id === x.catId ? ' selected' : '') + '>' + esc(c.emoji) + ' ' + esc(c.name) + '</option>';
+  }).join('');
+  var names = { exp: 'Dépense', inc: 'Revenu', tr: 'Transfert' };
+  var seg = ['exp', 'inc', 'tr'].map(function (t) {
+    return '<button type="button" class="' + t + (t === type ? ' on' : '') + '" data-act="m_xtype" data-t="' + t + '">' + names[t] + '</button>';
+  }).join('');
+  openSheet('<h2>' + (x.id ? 'Modifier le mouvement' : 'Nouveau mouvement') + '</h2><div class="seg">' + seg + '</div>' +
+    '<form id="mxform" data-id="' + (x.id || '') + '" data-type="' + type + '">' +
+    '<label>Montant (FCFA)<input name="amount" type="number" inputmode="decimal" min="1" step="any" required value="' + (x.amount || '') + '" placeholder="Ex : 5000"></label>' +
+    (type === 'tr' ? '' : '<label>Catégorie<select name="catId">' + catOpts + '</select></label>') +
+    '<label>' + (type === 'tr' ? 'Du compte' : 'Compte') + '<select name="accId">' + accOpts(accSel) + '</select></label>' +
+    (type === 'tr' ? '<label>Vers le compte<select name="toId">' + accOpts(toSel) + '</select></label>' : '') +
+    '<label>Date<input type="date" name="date" required value="' + (x.date || today()) + '"></label>' +
+    '<label>Note (facultatif)<input name="note" value="' + esc(x.note || '') + '" placeholder="Ex : marché, loyer, devis payé"></label>' +
+    (type === 'tr' && !x.id ? '<label>Frais du transfert (facultatif)<input name="fee" type="number" inputmode="decimal" min="0" step="any" placeholder="Ex : 500"></label>' : '') +
+    '<button class="btn" type="submit">Enregistrer</button>' +
+    (x.id ? '<button class="btn danger" type="button" data-act="m_deltx" data-id="' + x.id + '">Supprimer</button>' : '') + '</form>');
+}
+
+function openAcc(a) {
+  var x = a || { name: '', type: 'cash', open: 0 };
+  var opts = ACC_TYPES.map(function (t) { return '<option value="' + t[0] + '"' + (t[0] === x.type ? ' selected' : '') + '>' + t[2] + ' ' + t[1] + '</option>'; }).join('');
+  openSheet('<h2>' + (a ? 'Modifier le compte' : 'Nouveau compte') + '</h2>' +
+    (a ? '<p class="mut">Solde actuel : <b>' + fmt(accBal(a)) + '</b></p>' : '') +
+    '<form id="maform" data-id="' + (a ? a.id : '') + '">' +
+    '<label>Nom du compte<input name="name" required value="' + esc(x.name) + '" placeholder="Ex : Espèces, Airtel Money, Banque"></label>' +
+    '<label>Type<select name="type">' + opts + '</select></label>' +
+    '<label>Solde de départ (FCFA)<input name="open" type="number" inputmode="decimal" step="any" value="' + (x.open || 0) + '"></label>' +
+    '<p class="mut small">C’est ce que tu avais sur ce compte avant d’ajouter tes mouvements. Pour un nouveau compte, mets ce que tu as aujourd’hui.</p>' +
+    '<button class="btn" type="submit">Enregistrer</button>' +
+    (a ? '<button class="btn danger" type="button" data-act="m_delacc" data-id="' + a.id + '">Supprimer le compte</button>' : '') + '</form>');
+}
+
+function openCat(c, t) {
+  var type = c ? c.type : t, x = c || { name: '', emoji: '🏷️', budget: 0 };
+  openSheet('<h2>' + (c ? 'Modifier la catégorie' : 'Nouvelle catégorie') + ' · ' + (type === 'exp' ? 'dépense' : 'revenu') + '</h2>' +
+    '<form id="mcform" data-id="' + (c ? c.id : '') + '" data-t="' + type + '">' +
+    '<label>Nom<input name="name" required value="' + esc(x.name) + '"></label>' +
+    '<label>Icône<input name="emoji" maxlength="4" value="' + esc(x.emoji) + '"></label>' +
+    '<div class="chips">' + EMOJIS.map(function (e) { return '<button type="button" class="chip" data-act="m_emo" data-e="' + e + '">' + e + '</button>'; }).join('') + '</div>' +
+    (type === 'exp' ? '<label>Budget mensuel (facultatif)<input name="budget" type="number" inputmode="decimal" min="0" step="any" value="' + (x.budget || '') + '" placeholder="Ex : 50000"></label>' : '') +
+    '<button class="btn" type="submit">Enregistrer</button>' +
+    (c ? '<button class="btn danger" type="button" data-act="m_delcat" data-id="' + c.id + '">Supprimer</button>' : '') + '</form>');
+}
+
+/* --- Rendu et navigation --- */
+function setMoneyBtn(on) {
+  var b = $('#moneybtn');
+  if (!b) return;
+  b.setAttribute('data-act', on ? 'm_close' : 'm_open');
+  b.textContent = on ? '‹ Nizam' : '💰 Argent';
+}
+function renderMoney() {
+  document.body.classList.add('money');
+  var h = mTab === 'tx' ? mTx() : mTab === 'acc' ? mAccounts() : mTab === 'cat' ? mCats() : mHome();
+  $('#view').innerHTML = (isDemo() ? demoBar() : '') + h;
+  document.querySelectorAll('#mtabs button').forEach(function (b) { b.classList.toggle('on', b.dataset.mtab === mTab); });
+  $('#fab').style.display = mTab === 'cat' ? 'none' : 'flex';
+  $('#sub').textContent = 'Argent · ' + { home: 'Bilan', tx: 'Mouvements', acc: 'Comptes', cat: 'Catégories' }[mTab];
+  setMoneyBtn(true);
+}
+
+function csvEsc(s) { return '"' + String(s == null ? '' : s).replace(/"/g, '""') + '"'; }
+function exportCsv(all) {
+  if (isDemo()) { toast('Quitte la démo avant d’exporter'); return; }
+  var rows = sortedTx(S.money.tx).filter(function (t) { return all || t.date.slice(0, 7) === mMonth; });
+  var tn = { exp: 'Dépense', inc: 'Revenu', tr: 'Transfert' };
+  var L = ['Date;Type;Catégorie;Compte;Vers le compte;Montant;Note'];
+  rows.forEach(function (t) {
+    var c = mCat(t.catId), a = mAcc(t.accId), b = mAcc(t.toId);
+    L.push([t.date, tn[t.type], c ? c.name : '', a ? a.name : '', b ? b.name : '', t.amount, t.note].map(csvEsc).join(';'));
+  });
+  download('nizam-argent-' + (all ? 'tout' : mMonth) + '.csv', '﻿' + L.join('\r\n'), 'text/csv');
+  toast(rows.length + ' ligne(s) exportée(s)');
+}
+
+function moneyClick(a, el) {
+  var id = el.dataset.id, M = S.money;
+  if (a === 'm_open') { moneyMode = true; mTab = 'home'; mMonth = today().slice(0, 7); mFilter = 'all'; mAccF = ''; render(); window.scrollTo(0, 0); }
+  else if (a === 'm_close') { moneyMode = false; closeSheet(); render(); window.scrollTo(0, 0); }
+  else if (a === 'm_tab') { mTab = el.dataset.mtab; render(); window.scrollTo(0, 0); }
+  else if (a === 'm_month') { mMonth = monthShift(mMonth, Number(el.dataset.n)); render(); }
+  else if (a === 'm_filter') { mFilter = el.dataset.f; render(); }
+  else if (a === 'm_hide') { M.hide = !M.hide; save(); render(); }
+  else if (a === 'm_newacc') openAcc();
+  else if (a === 'm_editacc') openAcc(find(M.accounts, id));
+  else if (a === 'm_delacc') {
+    if (confirm('Supprimer ce compte et tous ses mouvements ?')) {
+      M.accounts = M.accounts.filter(function (x) { return x.id !== id; });
+      M.tx = M.tx.filter(function (t) { return t.accId !== id && t.toId !== id; });
+      if (mAccF === id) mAccF = '';
+      save(); closeSheet(); render();
+    }
+  }
+  else if (a === 'm_transfer') openTx({ type: 'tr' });
+  else if (a === 'm_edittx') { var t = find(M.tx, id); if (t) openTx(Object.assign({}, t)); }
+  else if (a === 'm_xtype') {
+    var f = document.getElementById('mxform');
+    if (!f) return;
+    openTx({ id: f.dataset.id || '', type: el.dataset.t, amount: f.elements.amount.value, date: f.elements.date.value,
+      note: f.elements.note.value, accId: f.elements.accId ? f.elements.accId.value : '' });
+  }
+  else if (a === 'm_deltx') {
+    if (confirm('Supprimer ce mouvement ?')) { M.tx = M.tx.filter(function (x) { return x.id !== id; }); save(); closeSheet(); render(); }
+  }
+  else if (a === 'm_newcat') openCat(null, el.dataset.t);
+  else if (a === 'm_editcat') openCat(find(M.cats, id));
+  else if (a === 'm_delcat') {
+    if (confirm('Supprimer cette catégorie ? Les mouvements restent, sans catégorie.')) {
+      M.cats = M.cats.filter(function (x) { return x.id !== id; }); save(); closeSheet(); render();
+    }
+  }
+  else if (a === 'm_emo') { var i = document.querySelector('#mcform [name=emoji]'); if (i) i.value = el.dataset.e; }
+  else if (a === 'm_csv') exportCsv(el.dataset.all === '1');
+}
+
+document.addEventListener('submit', function (e) {
+  var f = e.target;
+  if (!f.id || f.id.charAt(0) !== 'm' || f.id.slice(-4) !== 'form') return;
+  var M = S.money, v = function (n) { return f.elements[n] ? f.elements[n].value : ''; };
+  if (f.id === 'mxform') {
+    var type = f.dataset.type, amount = Math.round(Number(v('amount')));
+    if (!(amount > 0)) { toast('Entre un montant valide'); return; }
+    var o = { type: type, amount: amount, date: v('date'), accId: v('accId'), toId: type === 'tr' ? v('toId') : '',
+      catId: type === 'tr' ? '' : v('catId'), note: v('note').trim() };
+    if (type === 'tr' && o.accId === o.toId) { toast('Choisis deux comptes différents'); return; }
+    if (f.dataset.id) {
+      var ex = find(M.tx, f.dataset.id);
+      if (ex) Object.assign(ex, o);
+    } else {
+      o.id = uid(); o.ts = Date.now(); M.tx.push(o);
+      var fee = Math.round(Number(v('fee')));
+      if (type === 'tr' && fee > 0) {
+        var fc = M.cats.filter(function (c) { return c.type === 'exp' && c.name === 'Frais'; })[0];
+        M.tx.push({ id: uid(), type: 'exp', amount: fee, date: o.date, accId: o.accId, toId: '', catId: fc ? fc.id : '', note: 'Frais de transfert', ts: Date.now() + 1 });
+      }
+    }
+    save(); closeSheet(); render(); toast('Enregistré');
+  } else if (f.id === 'maform') {
+    var name = v('name').trim();
+    if (!name) return;
+    var open = Math.round(Number(v('open')) || 0);
+    if (f.dataset.id) { var ac = find(M.accounts, f.dataset.id); ac.name = name; ac.type = v('type'); ac.open = open; }
+    else M.accounts.push({ id: uid(), name: name, type: v('type'), open: open });
+    save(); closeSheet(); render(); toast('Compte enregistré');
+  } else if (f.id === 'mcform') {
+    var cn = v('name').trim();
+    if (!cn) return;
+    var em = v('emoji').trim() || '🏷️', bud = Math.max(0, Math.round(Number(v('budget')) || 0));
+    if (f.dataset.id) { var ca = find(M.cats, f.dataset.id); ca.name = cn; ca.emoji = em; ca.budget = ca.type === 'exp' ? bud : 0; }
+    else M.cats.push({ id: uid(), type: f.dataset.t, name: cn, emoji: em, budget: f.dataset.t === 'exp' ? bud : 0 });
+    save(); closeSheet(); render(); toast('Catégorie enregistrée');
+  }
+});
+
+document.addEventListener('change', function (e) {
+  var el = e.target;
+  if (el.dataset && el.dataset.maccf !== undefined) { mAccF = el.value; render(); }
+});
+
+/* --- Données de démonstration --- */
+function demoMoney() {
+  var M = defaultMoney();
+  var A = function (name, type, open) { var a = { id: uid(), name: name, type: type, open: open }; M.accounts.push(a); return a; };
+  var cash = A('Espèces', 'cash', 45000), mm = A('Airtel / Moov Money', 'mobile', 60000),
+      bank = A('Compte bancaire', 'bank', 500000), sav = A('Épargne', 'save', 250000);
+  var cat = function (name) { return M.cats.filter(function (c) { return c.name === name; })[0]; };
+  [['Alimentation', 90000], ['Transport', 40000], ['Loisirs', 30000], ['Téléphone et data', 15000]].forEach(function (b) { cat(b[0]).budget = b[1]; });
+  var seed = 7, ts = 0, todayStr = today();
+  var rnd = function () { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
+  var now = new Date();
+  for (var m = 5; m >= 0; m--) {
+    var base = new Date(now.getFullYear(), now.getMonth() - m, 1);
+    var put = function (day, type, amount, acc, c, note, to) {
+      if (m === 0) day = Math.max(1, Math.ceil(day * now.getDate() / 28));
+      var date = ymd(new Date(base.getFullYear(), base.getMonth(), day));
+      if (date > todayStr) return;
+      M.tx.push({ id: uid(), type: type, amount: Math.max(500, Math.round(amount / 500) * 500), date: date, accId: acc.id,
+        toId: to ? to.id : '', catId: c ? cat(c).id : '', note: note || '', ts: ++ts });
+    };
+    put(5, 'inc', 400000 + rnd() * 300000, bank, 'Barkey Light', 'Installation solaire');
+    put(18, 'inc', 150000 + rnd() * 100000, mm, 'Barkey Light', 'Devis payé');
+    put(10, 'inc', 60000 + rnd() * 80000, mm, 'Ventes numériques', 'Ventes Chariow');
+    put(1, 'exp', 100000, bank, 'Logement', 'Loyer');
+    [3, 9, 15, 22, 27].forEach(function (d) { put(d, 'exp', 8000 + rnd() * 14000, cash, 'Alimentation', 'Marché'); });
+    [6, 13, 20].forEach(function (d) { put(d, 'exp', 3000 + rnd() * 5000, cash, 'Transport', 'Taxi-moto'); });
+    put(8, 'exp', 10000, mm, 'Téléphone et data', 'Forfait data');
+    put(12, 'exp', 15000 + rnd() * 10000, bank, 'Factures', 'Électricité');
+    put(14, 'exp', 10000, cash, 'Dons et sadaqa', 'Sadaqa du vendredi');
+    put(16, 'exp', 20000, bank, 'Formation', 'Cours en ligne');
+    put(24, 'exp', 5000 + rnd() * 15000, cash, 'Loisirs', 'Sortie');
+    if (rnd() > 0.4) put(21, 'exp', 30000 + rnd() * 60000, bank, 'Matériel professionnel', 'Câbles et disjoncteurs');
+    if (rnd() > 0.6) put(17, 'exp', 5000 + rnd() * 8000, cash, 'Santé', 'Pharmacie');
+    put(2, 'tr', 130000, mm, '', 'Retrait', cash);
+    put(11, 'tr', 100000, bank, '', 'Recharge Mobile Money', mm);
+    put(28, 'tr', 50000, bank, '', 'Épargne du mois', sav);
+  }
+  return M;
+}
+
+/* --- Bouton d'entrée et navigation de l'espace Argent --- */
+(function () {
+  var b = document.createElement('button');
+  b.id = 'moneybtn';
+  $('.top').appendChild(b);
+  var n = document.createElement('nav');
+  n.className = 'tabs mtabs';
+  n.id = 'mtabs';
+  n.innerHTML = '<button data-act="m_tab" data-mtab="home"><i>◉</i><span>Bilan</span></button>' +
+    '<button data-act="m_tab" data-mtab="tx"><i>⇄</i><span>Mouvements</span></button>' +
+    '<button data-act="m_tab" data-mtab="acc"><i>▣</i><span>Comptes</span></button>' +
+    '<button data-act="m_tab" data-mtab="cat"><i>◈</i><span>Catégories</span></button>';
+  document.body.appendChild(n);
+  setMoneyBtn(false);
+})();
 
 /* ---------- Démarrage ---------- */
 document.addEventListener('visibilitychange', function () {
