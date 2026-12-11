@@ -3,7 +3,7 @@
 
 /* ---------- Données ---------- */
 var KEY = 'nizam.v1';
-var APP_VERSION = '2026-12-09-a';
+var APP_VERSION = '2026-12-11-a';
 var PRAYERS = [
   ['fajr', 'Fajr', '04:45'],
   ['dhuhr', 'Dhohr', '12:05'],
@@ -399,6 +399,8 @@ function vSettings() {
   h += '<div class="card"><b>Sauvegarde</b><p class="mut small">Tes données restent sur ce téléphone. Fais une sauvegarde de temps en temps.</p>' +
     '<button class="btn ghost" data-act="export">Exporter mes données</button>' +
     '<label class="btn ghost" style="text-align:center">Importer une sauvegarde<input type="file" id="imp" accept="application/json" style="display:none"></label></div>';
+  h += '<div class="card"><b>Importer un plan</b><p class="mut small">Ajoute un projet et ses tâches depuis un fichier de plan, sans rien supprimer de tes données actuelles.</p>' +
+    '<label class="btn orange" style="text-align:center">Importer un plan (ajouter)<input type="file" id="impplan" accept="application/json" style="display:none"></label></div>';
   h += '<div class="card mut small">Nizam : tâches, projets, prières, rappels et photos. À venir : concentration, lecture, oral, culture et formation.<br>Version installée : ' + APP_VERSION + '</div>';
   return h;
 }
@@ -901,8 +903,57 @@ document.addEventListener('change', function (e) {
       } catch (x) { toast('Fichier non valide'); }
     };
     r.readAsText(el.files[0]);
+  } else if (el.id === 'impplan' && el.files[0]) {
+    if (isDemo()) { toast('Quitte la démo avant d\u2019importer'); el.value = ''; return; }
+    var rp = new FileReader();
+    rp.onload = function () { importPlan(rp.result); };
+    rp.readAsText(el.files[0]);
+    el.value = '';
   }
 });
+
+/* ---------- Importer un plan (ajoute, ne remplace rien) ---------- */
+function importPlan(text) {
+  var d;
+  try { d = JSON.parse(text); } catch (x) { toast('Fichier non valide'); return; }
+  var projs = d && Array.isArray(d.projects) ? d.projects : [];
+  var tasks = d && Array.isArray(d.tasks) ? d.tasks : [];
+  if (!projs.length && !tasks.length) { toast('Ce fichier ne contient aucun plan'); return; }
+  var isDate = function (v) { return typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v); };
+  var txt = function (v) { return typeof v === 'string' ? v : ''; };
+  var pmap = {}, smap = {}, newProjects = [], newTasks = [], skipped = 0;
+  var names = S.projects.map(function (p) { return (p.name || '').trim().toLowerCase(); });
+  projs.forEach(function (p) {
+    if (!p || !txt(p.name).trim()) return;
+    if (names.indexOf(p.name.trim().toLowerCase()) !== -1) { skipped++; pmap[p.id] = null; return; }
+    var np = { id: uid(), name: p.name.trim(), goal: txt(p.goal), deadline: isDate(p.deadline) ? p.deadline : '', steps: [], done: false, cover: 0,
+      photos: Array.isArray(p.photos) ? p.photos.filter(function (u) { return typeof u === 'string' && u.indexOf('data:image/') === 0; }).slice(0, 12) : [] };
+    (Array.isArray(p.steps) ? p.steps : []).forEach(function (st) {
+      if (!st || !txt(st.title).trim()) return;
+      var ns = { id: uid(), title: st.title.trim() };
+      smap[st.id] = ns.id; np.steps.push(ns);
+    });
+    pmap[p.id] = np.id; newProjects.push(np);
+  });
+  tasks.forEach(function (t) {
+    if (!t || !txt(t.title).trim() || !isDate(t.date) || t.prayerKey) return;
+    var pid = '';
+    if (t.projectId) {
+      if (pmap[t.projectId] === null) return;
+      pid = pmap[t.projectId] || '';
+    }
+    newTasks.push({ id: uid(), title: t.title.trim(), date: t.date, time: /^\d{2}:\d{2}$/.test(t.time || '') ? t.time : '',
+      repeat: ['daily', 'weekly'].indexOf(t.repeat) !== -1 ? t.repeat : 'none',
+      projectId: pid, stepId: pid ? (smap[t.stepId] || '') : '', done: {} });
+  });
+  if (!newProjects.length && !newTasks.length) { toast(skipped ? 'Ce projet existe déjà : rien à ajouter' : 'Rien à importer'); return; }
+  var msg = 'Ajouter ' + newProjects.length + ' projet(s) et ' + newTasks.length + ' tâche(s) à tes données ? Rien ne sera supprimé.';
+  if (skipped) msg += '\n(' + skipped + ' projet(s) déjà présent(s) ignoré(s).)';
+  if (!confirm(msg)) return;
+  newProjects.forEach(function (p) { S.projects.push(p); });
+  newTasks.forEach(function (t) { S.tasks.push(t); });
+  if (save()) { render(); toast(newProjects.length + ' projet(s) et ' + newTasks.length + ' tâche(s) ajoutés'); }
+}
 
 /* ---------- Argent ---------- */
 var moneyMode = false, mTab = 'home', mMonth = today().slice(0, 7), mFilter = 'all', mAccF = '';
