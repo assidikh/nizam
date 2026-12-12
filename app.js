@@ -3,7 +3,7 @@
 
 /* ---------- Données ---------- */
 var KEY = 'nizam.v1';
-var APP_VERSION = '2026-12-11-a';
+var APP_VERSION = '2026-12-12-a';
 var PRAYERS = [
   ['fajr', 'Fajr', '04:45'],
   ['dhuhr', 'Dhohr', '12:05'],
@@ -326,7 +326,8 @@ function vProjects() {
       '<div class="mut small">' + (p.goal ? esc(p.goal) : 'Pas encore d’objectif précis') +
       (p.deadline ? ' · échéance ' + frShort(p.deadline) : '') + '</div></div></div>';
   };
-  var h = '<button class="btn" data-act="newproj">+ Nouveau projet</button><h3>En cours</h3>';
+  var h = '<button class="btn" data-act="newproj">+ Nouveau projet</button>' +
+    '<button class="btn orange" data-act="aiplan">✨ Plan sur mesure avec Claude</button><h3>En cours</h3>';
   h += act.length ? act.map(card).join('') : '<div class="card empty">Aucun projet pour l’instant.</div>';
   if (fin.length) h += '<h3>Terminés</h3>' + fin.map(card).join('');
   return h;
@@ -794,6 +795,10 @@ document.addEventListener('click', function (e) {
   }
   else if (a === 'navd') { viewDate = addDays(viewDate, Number(el.dataset.n)); render(); }
   else if (a === 'gotoday') { viewDate = today(); render(); }
+  else if (a === 'aiplan') openAiPlan();
+  else if (a === 'aibackform') openAiPlan(aiLast);
+  else if (a === 'aicopy') aiCopy();
+  else if (a === 'aiadd') aiAdd();
   else if (a === 'newproj') openProject();
   else if (a === 'editproj') openProject(find(S.projects, id));
   else if (a === 'openproj') { tab = 'projects'; curProj = id; render(); window.scrollTo(0, 0); }
@@ -861,6 +866,8 @@ document.addEventListener('submit', function (e) {
       S.tasks.push(Object.assign({ id: uid(), done: {} }, data));
     }
     save(); closeSheet(); render(); toast('Tâche enregistrée');
+  } else if (f.id === 'aform') {
+    aiBuild(f);
   } else if (f.id === 'pform') {
     var name = v('name').trim();
     if (!name) return;
@@ -913,12 +920,12 @@ document.addEventListener('change', function (e) {
 });
 
 /* ---------- Importer un plan (ajoute, ne remplace rien) ---------- */
-function importPlan(text) {
+function importPlan(text, invalidMsg) {
   var d;
-  try { d = JSON.parse(text); } catch (x) { toast('Fichier non valide'); return; }
+  try { d = JSON.parse(text); } catch (x) { toast(invalidMsg || 'Fichier non valide'); return false; }
   var projs = d && Array.isArray(d.projects) ? d.projects : [];
   var tasks = d && Array.isArray(d.tasks) ? d.tasks : [];
-  if (!projs.length && !tasks.length) { toast('Ce fichier ne contient aucun plan'); return; }
+  if (!projs.length && !tasks.length) { toast('Ce fichier ne contient aucun plan'); return false; }
   var isDate = function (v) { return typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v); };
   var txt = function (v) { return typeof v === 'string' ? v : ''; };
   var pmap = {}, smap = {}, newProjects = [], newTasks = [], skipped = 0;
@@ -946,13 +953,97 @@ function importPlan(text) {
       repeat: ['daily', 'weekly'].indexOf(t.repeat) !== -1 ? t.repeat : 'none',
       projectId: pid, stepId: pid ? (smap[t.stepId] || '') : '', done: {} });
   });
-  if (!newProjects.length && !newTasks.length) { toast(skipped ? 'Ce projet existe déjà : rien à ajouter' : 'Rien à importer'); return; }
+  if (!newProjects.length && !newTasks.length) { toast(skipped ? 'Ce projet existe déjà : rien à ajouter' : 'Rien à importer'); return false; }
   var msg = 'Ajouter ' + newProjects.length + ' projet(s) et ' + newTasks.length + ' tâche(s) à tes données ? Rien ne sera supprimé.';
   if (skipped) msg += '\n(' + skipped + ' projet(s) déjà présent(s) ignoré(s).)';
-  if (!confirm(msg)) return;
+  if (!confirm(msg)) return false;
   newProjects.forEach(function (p) { S.projects.push(p); });
   newTasks.forEach(function (t) { S.tasks.push(t); });
-  if (save()) { render(); toast(newProjects.length + ' projet(s) et ' + newTasks.length + ' tâche(s) ajoutés'); }
+  if (save()) { render(); toast(newProjects.length + ' projet(s) et ' + newTasks.length + ' tâche(s) ajoutés'); return true; }
+  return false;
+}
+
+/* ---------- Plan sur mesure avec Claude ---------- */
+var aiLast = null;
+function openAiPlan(x) {
+  x = x || { name: '', goal: '', target: '', start: today(), end: '', time: '1 heure', days: 'tous les jours', state: '', means: '' };
+  var opt = function (list, sel) {
+    return list.map(function (o) { return '<option' + (o === sel ? ' selected' : '') + '>' + o + '</option>'; }).join('');
+  };
+  openSheet('<h2>Plan sur mesure avec Claude</h2>' +
+    '<p class="mut small"><b>Étape 1 sur 3</b> : décris ton projet. Nizam prépare ensuite une demande à envoyer à Claude.</p>' +
+    '<form id="aform">' +
+    '<label>Nom du projet<input name="name" required value="' + esc(x.name) + '" placeholder="Ex : Vendre ma formation"></label>' +
+    '<label>Résultat final voulu<textarea name="goal" rows="2" required placeholder="Que veux-tu avoir à la fin ?">' + esc(x.goal) + '</textarea></label>' +
+    '<label>Chiffre cible (facultatif)<input name="target" value="' + esc(x.target) + '" placeholder="Ex : 100 acheteurs, 12 vidéos, 5 kg"></label>' +
+    '<div class="two"><label>Date de départ<input type="date" name="start" required value="' + x.start + '"></label>' +
+    '<label>Date limite<input type="date" name="end" required value="' + x.end + '"></label></div>' +
+    '<div class="two"><label>Temps par jour<select name="time">' + opt(['15 minutes', '30 minutes', '1 heure', '2 heures', '3 heures', '4 heures ou plus'], x.time) + '</select></label>' +
+    '<label>Jours de travail<select name="days">' + opt(['tous les jours', 'du lundi au samedi', 'du lundi au vendredi', 'le week-end seulement'], x.days) + '</select></label></div>' +
+    '<label>Ce qui est déjà fait (facultatif)<textarea name="state" rows="2" placeholder="Ex : 11 ventes déjà, leçons 1 à 3 enregistrées">' + esc(x.state) + '</textarea></label>' +
+    '<label>Moyens et contraintes (facultatif)<textarea name="means" rows="2" placeholder="Ex : TikTok et WhatsApp, pas de budget, coupure de courant le soir">' + esc(x.means) + '</textarea></label>' +
+    '<button class="btn" type="submit">Préparer la demande pour Claude</button></form>');
+}
+function aiBuild(f) {
+  var g = function (n) { return (f.elements[n] ? f.elements[n].value : '').trim(); };
+  var x = { name: g('name'), goal: g('goal'), target: g('target'), start: g('start'), end: g('end'), time: g('time'), days: g('days'), state: g('state'), means: g('means') };
+  if (!x.name || !x.goal || !x.start || !x.end) { toast('Remplis les champs obligatoires'); return; }
+  if (x.end <= x.start) { toast('La date limite doit être après la date de départ'); return; }
+  aiLast = x;
+  var wd = parse(x.start).toLocaleDateString('fr-FR', { weekday: 'long' });
+  var p = 'Tu es mon coach de planification. Crée un plan de projet pour mon application to-do Nizam.\n\n' +
+    'MON PROJET\n' +
+    '- Nom : ' + x.name + '\n' +
+    '- Résultat final voulu : ' + x.goal + '\n' +
+    (x.target ? '- Chiffre cible : ' + x.target + '\n' : '') +
+    '- Date de départ : ' + x.start + ' (' + wd + ')\n' +
+    '- Date limite : ' + x.end + '\n' +
+    '- Temps disponible par jour : ' + x.time + '\n' +
+    '- Jours de travail : ' + x.days + '\n' +
+    (x.state ? '- Déjà fait : ' + x.state + '\n' : '') +
+    (x.means ? '- Moyens et contraintes : ' + x.means + '\n' : '') +
+    '\nCE QUE TU DOIS FAIRE\n' +
+    '1. Découpe le projet en 4 à 6 étapes, dans l\u2019ordre logique.\n' +
+    '2. Crée 30 à 70 tâches courtes et concrètes, qui commencent par un verbe, réparties sur les dates entre le départ et la date limite.\n' +
+    '3. Respecte le temps disponible par jour (' + x.time + ') et les jours de travail (' + x.days + ').\n' +
+    '4. Pour les habitudes (prospecter, publier, s\u2019entraîner), crée UNE seule tâche répétée avec repeat "daily" ou "weekly", au lieu de la copier chaque jour.\n' +
+    '5. Ajoute des points de contrôle vers 25 %, 50 %, 75 % et 100 % du temps, avec le résultat attendu à chaque fois.\n' +
+    '6. Aucune tâche avant la date de départ ni après la date limite. Ne répète pas ce qui est déjà fait.\n' +
+    '7. Si une information manque, fais une hypothèse raisonnable.\n\n' +
+    'FORMAT DE LA RÉPONSE\n' +
+    'Réponds UNIQUEMENT avec ce JSON, dans un seul bloc de code, sans texte avant ni après :\n' +
+    '{"projects":[{"id":"p1","name":"' + x.name.replace(/"/g, '\\"') + '","goal":"résultat final en une phrase","deadline":"' + x.end + '","steps":[{"id":"s1","title":"Étape 1"},{"id":"s2","title":"Étape 2"}]}],' +
+    '"tasks":[{"title":"Tâche courte","date":"AAAA-MM-JJ","time":"","repeat":"none","projectId":"p1","stepId":"s1"}]}\n' +
+    'Règles : dates au format AAAA-MM-JJ ; "time" vide ou "HH:MM" ; "repeat" vaut "none", "daily" ou "weekly" ; chaque tâche a un "stepId" qui existe dans "steps".';
+  openSheet('<h2>Plan sur mesure avec Claude</h2>' +
+    '<p class="mut small"><b>Étape 2 sur 3</b> : copie la demande, puis envoie-la à Claude.</p>' +
+    '<textarea id="aiprompt" rows="7" readonly>' + esc(p) + '</textarea>' +
+    '<button class="btn" data-act="aicopy">Copier la demande</button>' +
+    '<a class="btn ghost" href="https://claude.ai/new" target="_blank" rel="noopener" style="text-align:center;text-decoration:none">Ouvrir Claude</a>' +
+    '<p class="mut small" style="margin-top:16px"><b>Étape 3 sur 3</b> : reviens ici et colle la réponse de Claude.</p>' +
+    '<textarea id="aireply" rows="6" placeholder="Colle ici toute la réponse de Claude"></textarea>' +
+    '<button class="btn orange" data-act="aiadd">Ajouter le plan à mes projets</button>' +
+    '<button class="btn ghost" data-act="aibackform">Modifier ma description</button>');
+}
+function aiCopy() {
+  var ta = $('#aiprompt');
+  if (!ta) return;
+  var ok = function () { toast('Demande copiée. Colle-la dans Claude'); };
+  var fallback = function () {
+    try { ta.focus(); ta.select(); ta.setSelectionRange(0, ta.value.length); if (document.execCommand('copy')) ok(); else toast('Sélectionne le texte et copie-le à la main'); }
+    catch (e) { toast('Sélectionne le texte et copie-le à la main'); }
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(ta.value).then(ok, fallback);
+  else fallback();
+}
+function aiAdd() {
+  var ta = $('#aireply');
+  var txt = ta ? ta.value : '';
+  var a = txt.indexOf('{'), b = txt.lastIndexOf('}');
+  if (a === -1 || b <= a) { toast('Colle d\u2019abord la réponse de Claude'); return; }
+  if (importPlan(txt.slice(a, b + 1), 'Réponse incomplète : copie tout le texte de Claude')) {
+    closeSheet(); tab = 'projects'; curProj = null; render();
+  }
 }
 
 /* ---------- Argent ---------- */
